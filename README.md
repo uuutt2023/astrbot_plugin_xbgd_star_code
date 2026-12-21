@@ -1,3 +1,5 @@
+<img src="logo.png" alt="戴半框眼镜、手持放大镜的缇卡" width="128" />
+
 # 星布谷地星空码查询
 
 [下载插件 ZIP](https://github.com/yukishome/astrbot_plugin_xbgd_star_code/archive/refs/heads/main.zip) · [安装与配置](#安装与配置) · [群聊指令](#群聊指令)
@@ -86,3 +88,9 @@ DEMO0002（12分钟前上架，×2，80碎钱）
 ```bash
 python -m pytest -q data/plugins/astrbot_plugin_xbgd_star_code/test_plugin.py
 ```
+
+## 更新记录
+
+### 1.4.2
+
+新增透明背景的缇卡图标，方便在 AstrBot 插件列表中识别。查询、蹲守功能和已有配置保持不变。

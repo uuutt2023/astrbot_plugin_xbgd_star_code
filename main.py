@@ -154,7 +154,7 @@ def _is_direct_query_message(message: str, words=QUALITY_WORDS, purple=True) -> 
     PLUGIN_NAME,
     "pop",
     "双站查询格连商店和寄售星空码，去重、排序并过滤售罄。支持紫色品质联查和 QQ 群限时蹲守，新码在原群 @ 发起人。可配置数据源、显示、品质和提醒频率，快捷指令无需 AI。",
-    "1.4.1",
+    "1.4.2",
 )
 class XbgdStarCodePlugin(WatchMixin, Star):
     """双站查询、寄售筛选和 QQ 群提醒。"""
