@@ -1,0 +1,14 @@
+{
+  "consign_limit": {
+    "description": "寄售显示条数（每种物品）",
+    "type": "int",
+    "default": 6,
+    "hint": "填写正整数。星空码去重后按时间从新到旧显示，超出时标注总数。"
+  },
+  "consign_hours": {
+    "description": "寄售时间范围（小时）",
+    "type": "float",
+    "default": 2.0,
+    "hint": "从查询时刻往前计算。填 0.5 表示近 30 分钟，填 2 表示近 2 小时。仅影响寄售。"
+  }
+}
