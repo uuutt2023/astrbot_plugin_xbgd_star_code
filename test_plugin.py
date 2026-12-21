@@ -106,3 +106,87 @@ class PluginTests(IsolatedAsyncioTestCase):
             self.assertNotIn("OLD111", str(message))
             self.assertIn("NEW111", str(message))
         self.assertFalse(p._watches)
+
+    async def test_configurable_watch(self):
+        p = self.plugin
+        p.config = {
+            "watch_enabled": False,
+            "watch_minutes": 90,
+            "poll_minutes": 15,
+            "watch_limit": 3,
+            "purple_grades": "奇异",
+        }
+        await p.initialize()
+        await p.terminate()
+
+        def start():
+            return p._watch_command("1", "2", "帮我蹲一下紫色土豆", "test")
+
+        self.assertIn("关闭", start())
+        p.config["watch_enabled"] = True
+        self.assertIn("每15分钟", start())
+        w = next(iter(p._watches.values()))
+        self.assertEqual(w["titles"], ["奇异土豆"])
+        self.assertEqual(w["end"] - w["start"], 5400)
+        self.assertEqual(p.watch_limit, 3)
+        p.config["poll_minutes"] = 1
+        self.assertEqual(p.poll_interval, 300)
+
+    async def test_source_and_display(self):
+        p = self.plugin
+        p.config = {
+            "source": "仅星光小站",
+            "sold_threshold": 2,
+            "show_age": False,
+            "show_price": False,
+            "show_quantity": False,
+            "shop_limit": 1,
+        }
+        self.assertEqual(await p._fetch_api(None, "", "", {}), {"l": []})
+        p.config["source"] = "仅星布终端"
+        self.assertEqual(await p._sanha_rows(None, "土豆", 1, "shop"), [])
+        with patch("time.time", return_value=100000):
+            codes = p._parse_consign_codes(
+                {
+                    "l": [
+                        ["AAAAAA", [[1, 5, 12, "", 1]], 99990],
+                        ["BBBBBB", [[1, 2, 12, "", 2]], 99998],
+                    ]
+                },
+                1,
+            )
+            self.assertEqual([c["code"] for c in codes], ["AAAAAA"])
+            result = p._format_found(
+                {
+                    "results": [
+                        {
+                            "item": {"title": "土豆"},
+                            "shop_codes": [{"code": "CCCCCC"}, {"code": "DDDDDD"}],
+                            "consign_codes": codes,
+                        }
+                    ]
+                },
+                for_tool=False,
+            )
+            self.assertIn("AAAAAA", result)
+            for value in ["上架", "碎钱", "×", "DDDDDD"]:
+                self.assertNotIn(value, result)
+
+    async def test_exact_name_shortcut(self):
+        p = self.plugin
+        catalog = p._watch_catalog()
+        p._get_catalog = AsyncMock(return_value=(catalog, {}))
+        p._search = AsyncMock(return_value="ok")
+        e = SimpleNamespace(
+            is_at_or_wake_command=True,
+            get_messages=lambda: [],
+            message_str="土豆",
+            should_call_llm=lambda flag: None,
+            plain_result=str,
+            stop_event=lambda: None,
+        )
+        self.assertEqual([r async for r in p.direct_star_code_query(e)], [])
+        p.config["bare_item"] = True
+        self.assertEqual([r async for r in p.direct_star_code_query(e)], ["ok"])
+        e.message_str = "今天吃了土豆"
+        self.assertEqual([r async for r in p.direct_star_code_query(e)], [])
