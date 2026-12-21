@@ -1,4 +1,21 @@
 {
+  "source": {
+    "description": "查询 · 星空码来源",
+    "type": "string",
+    "default": "双站合并",
+    "hint": "同时影响即时查询和蹲守。物品目录仍由星布终端提供。",
+    "options": [
+      "双站合并",
+      "仅星布终端",
+      "仅星光小站"
+    ]
+  },
+  "shop_limit": {
+    "description": "查询 · 格连商店显示条数",
+    "type": "int",
+    "default": 8,
+    "hint": "每种物品显示的商店码数量，填写正整数。"
+  },
   "consign_limit": {
     "description": "寄售显示条数（每种物品）",
     "type": "int",
@@ -8,7 +25,73 @@
   "consign_hours": {
     "description": "寄售时间范围（小时）",
     "type": "float",
-    "default": 2.0,
+    "default": 2,
     "hint": "从查询时刻往前计算。填 0.5 表示近 30 分钟，填 2 表示近 2 小时。仅影响寄售。"
+  },
+  "sold_threshold": {
+    "description": "寄售 · 售罄过滤人数",
+    "type": "int",
+    "default": 1,
+    "hint": "达到此人数就隐藏，填 0 不过滤玩家标记。已下架商品仍不展示。"
+  },
+  "show_age": {
+    "description": "显示 · 上架时间",
+    "type": "bool",
+    "default": true,
+    "hint": "查询和蹲守提醒都显示几分钟前上架。隐藏后仍按时间排序。"
+  },
+  "show_quantity": {
+    "description": "显示 · 寄售数量",
+    "type": "bool",
+    "default": true,
+    "hint": "查询和提醒中显示可用的数量。"
+  },
+  "show_price": {
+    "description": "显示 · 寄售价格",
+    "type": "bool",
+    "default": true,
+    "hint": "查询结果中显示已知的正数价格，单位为碎钱。"
+  },
+  "bare_item": {
+    "description": "识别 · 直接发送物品名",
+    "type": "bool",
+    "default": false,
+    "hint": "开启后，唤醒机器人并发送完整目录名（如树胶）即可查询。普通聊天中提到物品不会触发此规则。"
+  },
+  "quality_words": {
+    "description": "识别 · 快捷品质词",
+    "type": "string",
+    "default": "丰硕、奇异、瘦小、枯萎、果王",
+    "hint": "用逗号或顿号分隔，识别目录中含这些词的完整品名。留空停用品质词快捷触发。"
+  },
+  "purple_grades": {
+    "description": "识别 · 紫色品质联查",
+    "type": "string",
+    "default": "丰硕、奇异",
+    "hint": "用逗号或顿号分隔，如丰硕、奇异、瘦小。仅联查目录中具备所填全部品质的作物。留空关闭联查。"
+  },
+  "watch_enabled": {
+    "description": "蹲守 · 启用群内提醒",
+    "type": "bool",
+    "default": true,
+    "hint": "关闭后暂停轮询并拒绝新订阅，原任务按原时间到期，仍可查看或取消。"
+  },
+  "watch_minutes": {
+    "description": "蹲守 · 持续分钟数",
+    "type": "int",
+    "default": 60,
+    "hint": "仅对新订阅生效。至少一个轮询间隔，建议填间隔的整数倍。"
+  },
+  "poll_minutes": {
+    "description": "蹲守 · 检查间隔（分钟）",
+    "type": "int",
+    "default": 10,
+    "hint": "最少 5 分钟，同品种跨群共享。已排定的下一轮不提前。"
+  },
+  "watch_limit": {
+    "description": "蹲守 · 每次提醒最多显示条数",
+    "type": "int",
+    "default": 0,
+    "hint": "填 0 跟随寄售显示条数；正整数独立设置。"
   }
 }
