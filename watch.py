@@ -13,11 +13,20 @@ from astrbot.api import logger
 
 WATCH_PREFIX = r"^(?:我的蹲守|查看蹲守|蹲守列表|(?:取消|停止)蹲守?|(?:请|麻烦)?(?:帮我|帮忙|给我)?蹲(?:守|一下|一蹲|下)?)"
 
-WATCH_DURATION = 3600
-POLL_INTERVAL = 600
-
 
 class WatchMixin:
+    @property
+    def poll_interval(self):
+        return max(5, self._integer("poll_minutes", 10)) * 60
+
+    @property
+    def watch_duration(self):
+        return max(self.poll_interval, self._integer("watch_minutes", 60) * 60)
+
+    @property
+    def watch_limit(self):
+        return self._integer("watch_limit", 0, 0) or self.consign_limit
+
     async def _start_watch(self):
         self._watch_path = self.data_dir / "group_watches.json"
         self._watches = {}
@@ -94,6 +103,8 @@ class WatchMixin:
             return (
                 f"已取消本群的 {len(keys)} 项蹲守。" if keys else "没有找到对应的蹲守。"
             )
+        if not self._option("watch_enabled", True):
+            return "群聊蹲守已关闭。"
         if not name:
             return "请发「帮我蹲一下紫色土豆」，每次指定一种物品。"
         if not self.snapshot_path.exists():
@@ -101,7 +112,7 @@ class WatchMixin:
         catalog = self._watch_catalog()
         crop = self._purple_crop(catalog, name)
         if crop and name == "紫色" + crop:
-            titles = ["丰硕" + crop, "奇异" + crop]
+            titles = [g + crop for g in self.purple_grades]
         else:
             ids = self._resolve_candidates(catalog, name)["exact"]
             if not ids:
@@ -118,24 +129,26 @@ class WatchMixin:
             "name": name,
             "titles": titles,
             "start": now,
-            "end": now + WATCH_DURATION,
+            "end": now + self.watch_duration,
             "seen": [],
         }
         for title in titles:
             self._next_check[title] = (
-                max(now + POLL_INTERVAL, self._next_check.get(title, 0))
+                max(now + self.poll_interval, self._next_check.get(title, 0))
                 if not any(
                     title in w["titles"] and w["end"] > now
                     for k, w in self._watches.items()
                     if k != key
                 )
-                else self._next_check.get(title, now + POLL_INTERVAL)
+                else self._next_check.get(title, now + self.poll_interval)
             )
         self._save_watches()
         self._watch_wake.set()
-        return f"已蹲守{'、'.join(titles)}，持续1小时。约每10分钟查一次，有新寄售码就在本群 @ 你。"
+        return f"已蹲守{'、'.join(titles)}，持续{self.watch_duration // 60}分钟。约每{self.poll_interval // 60}分钟查一次，有新寄售码就在本群 @ 你。"
 
     async def _watch_tick(self, now):
+        if not self._option("watch_enabled", True):
+            return
         # 同一品种跨群只查一次。最后一轮允许调度延迟，但仅收录订阅期内上架的码。
         due = {
             t
@@ -145,7 +158,7 @@ class WatchMixin:
             if self._next_check.get(t, 0) <= now + (5 if w["end"] <= now else 0)
         }
         for t in due:
-            self._next_check[t] = now + POLL_INTERVAL
+            self._next_check[t] = now + self.poll_interval
         self._save_watches()
         found = {}
         async with aiohttp.ClientSession(
@@ -181,13 +194,18 @@ class WatchMixin:
                 continue
             active.sort(key=lambda x: x[1]["timestamp"], reverse=True)
             lines = [" 蹲到了新寄售码！"]
-            for _, row, title, _ in active[: self.consign_limit]:
+            for _, row, title, _ in active[: self.watch_limit]:
                 minutes = max(0, (int(time.time()) - row["timestamp"]) // 60)
                 age = f"{minutes}分钟前上架" if minutes else "刚刚上架"
-                qty = f" ×{row['quantity']}" if row.get("quantity") else ""
-                lines.append(f"{title} {row['code']}{qty}（{age}）")
-            if len(active) > self.consign_limit:
-                lines.append(f"共{len(active)}个，仅显示最新{self.consign_limit}个。")
+                qty = (
+                    f" ×{row['quantity']}"
+                    if self._option("show_quantity", True) and row.get("quantity")
+                    else ""
+                )
+                suffix = f"（{age}）" if self._option("show_age", True) else ""
+                lines.append(f"{title} {row['code']}{qty}{suffix}")
+            if len(active) > self.watch_limit:
+                lines.append(f"共{len(active)}个，仅显示最新{self.watch_limit}个。")
             try:
                 bot = self.context.get_platform_inst(platform).bot
                 await asyncio.wait_for(
@@ -216,7 +234,7 @@ class WatchMixin:
     async def _watch_loop(self):
         while True:
             self._watch_wake.clear()
-            if not self._watches:
+            if not self._watches or not self._option("watch_enabled", True):
                 await self._watch_wake.wait()
                 continue
             now = int(time.time())
@@ -234,4 +252,4 @@ class WatchMixin:
                 await self._watch_tick(now)
             except Exception as exc:
                 logger.warning(f"[星空码] 蹲守调度失败: {type(exc).__name__}")
-                await asyncio.sleep(POLL_INTERVAL)
+                await asyncio.sleep(self.poll_interval)
