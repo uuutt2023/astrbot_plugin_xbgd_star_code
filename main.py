@@ -29,7 +29,7 @@ SITE_BASE = "https://xbgdtool.com"
 SHOP_PAGE_URL = f"{SITE_BASE}/online/shop/"
 DEFAULT_API_BASE = f"{SITE_BASE}/9QOGpLQP5SxypD4W"
 DEFAULT_SNAPSHOT_URL = f"{SITE_BASE}/data/snapshot.ff7939488824.json"
-USER_AGENT = "Mozilla/5.0 (compatible; AstrBot-xbgd-star-code/1.3)"
+USER_AGENT = "Mozilla/5.0 (compatible; AstrBot-xbgd-star-code/1.4)"
 
 CATALOG_REFRESH_INTERVAL = 24 * 60 * 60
 HTTP_TIMEOUT = aiohttp.ClientTimeout(total=25)
@@ -134,14 +134,14 @@ LOOKUP_PREFIX = re.compile(
 )
 
 
-def _is_direct_query_message(message: str) -> bool:
+def _is_direct_query_message(message: str, words=QUALITY_WORDS, purple=True) -> bool:
     if message.lstrip().startswith("/"):
         return False
-    if "紫色" in _normalize_name(message):
+    if purple and "紫色" in _normalize_name(message):
         return True
-    if any(
-        word in _normalize_name(message) for word in QUALITY_WORDS
-    ) or LOOKUP_PREFIX.match(message):
+    if any(word in _normalize_name(message) for word in words) or LOOKUP_PREFIX.match(
+        message
+    ):
         return True
     if any(keyword in message for keyword in STAR_CODE_KEYWORDS):
         return True
@@ -153,8 +153,8 @@ def _is_direct_query_message(message: str) -> bool:
 @register(
     PLUGIN_NAME,
     "pop",
-    "双站查询格连商店和寄售星空码，按上架时间去重排序，过滤已标售罄的码。紫色品质联查丰硕和奇异。QQ群可蹲守 1 小时，约每 10 分钟检查，有新码在原群 @ 发起人。快捷查询和蹲守无需 AI。",
-    "1.3.0",
+    "双站查询格连商店和寄售星空码，去重、排序并过滤售罄。支持紫色品质联查和 QQ 群限时蹲守，新码在原群 @ 发起人。可配置数据源、显示、品质和提醒频率，快捷指令无需 AI。",
+    "1.4.1",
 )
 class XbgdStarCodePlugin(WatchMixin, Star):
     """双站查询、寄售筛选和 QQ 群提醒。"""
@@ -502,6 +502,8 @@ class XbgdStarCodePlugin(WatchMixin, Star):
         endpoint: str,
         params: dict[str, str],
     ) -> dict[str, Any]:
+        if self._option("source") == "仅星光小站":
+            return {"l": []}
         url = f"{api_base.rstrip('/')}{endpoint}"
         try:
             async with session.get(
@@ -530,6 +532,8 @@ class XbgdStarCodePlugin(WatchMixin, Star):
         self, session, title: str, item_id: int, kind: str, *, first_page=False
     ) -> list:
         """将星光小站当前公开列表转成现有解析器的行格式。"""
+        if self._option("source") == "仅星布终端":
+            return []
         url = f"https://xbgd.sanha2333.cn/api/shop/{kind}/items"
         rows = []
         is_shop = kind == "shop"
@@ -685,6 +689,25 @@ class XbgdStarCodePlugin(WatchMixin, Star):
                 }
         return sorted(codes.values(), key=lambda item: item["score"], reverse=True)
 
+    def _option(self, key, default=None):
+        return (self.config or {}).get(key, default)
+
+    def _integer(self, key, default, minimum=1):
+        value = self._option(key, default)
+        return value if type(value) is int and value >= minimum else default
+
+    def _words(self, key, default):
+        raw = self._option(key, "、".join(default))
+        return tuple(dict.fromkeys(x for x in re.split(r"[、，,\s]+", raw) if x))
+
+    @property
+    def purple_grades(self):
+        return self._words("purple_grades", ("丰硕", "奇异"))
+
+    @property
+    def quality_words(self):
+        return self._words("quality_words", QUALITY_WORDS)
+
     @property
     def consign_hours(self) -> float:
         try:
@@ -706,6 +729,7 @@ class XbgdStarCodePlugin(WatchMixin, Star):
             return []
         codes: dict[str, dict[str, Any]] = {}
         now = int(time.time())
+        threshold = self._integer("sold_threshold", 1, 0)
         blocked = set()
         cutoff = now - self.consign_hours * 3600
         for row in rows:
@@ -732,7 +756,11 @@ class XbgdStarCodePlugin(WatchMixin, Star):
                     ):
                         # 售罄人数按星空码和物品统计，不影响同码的其他商品。
                         reports = candidate[4] if len(candidate) > 4 else 0
-                        if isinstance(reports, (int, float)) and reports > 0:
+                        if (
+                            threshold
+                            and isinstance(reports, (int, float))
+                            and reports >= threshold
+                        ):
                             sold = True
                         stamp = times[index] if index < len(times) else None
                         if not isinstance(stamp, (int, float)) or stamp <= 0:
@@ -803,19 +831,19 @@ class XbgdStarCodePlugin(WatchMixin, Star):
                     break
         return results
 
-    @staticmethod
-    def _purple_crop(catalog, message):
+    def _purple_crop(self, catalog, message):
+        grades = self.purple_grades
+        if not grades:
+            return ""
         text = _normalize_name(message)
         if "紫色" not in text:
             return ""
-        # 仅对同时具备两种品质的作物扩展，优先匹配长名称。
         for term, title in catalog["match_terms"]:
-            if (
-                not term.startswith("丰硕")
-                or "奇异" + term[2:] not in catalog["by_norm"]
-            ):
+            if not term.startswith(grades[0]):
                 continue
-            crop = term[2:]
+            crop = term[len(grades[0]) :]
+            if not all(g + crop in catalog["by_norm"] for g in grades):
+                continue
             if crop and re.search(
                 r"紫色(?:品质)?的?"
                 + re.escape(crop)
@@ -824,7 +852,7 @@ class XbgdStarCodePlugin(WatchMixin, Star):
                 + r"的?紫色(?:品质)?",
                 text,
             ):
-                return title[2:]
+                return crop
         return ""
 
     async def _search_with_catalog(
@@ -836,7 +864,7 @@ class XbgdStarCodePlugin(WatchMixin, Star):
     ) -> dict[str, Any]:
         crop = self._purple_crop(catalog, item_name)
         if crop:
-            names = ["丰硕" + crop, "奇异" + crop]
+            names = [g + crop for g in self.purple_grades]
             items = [
                 {"title": name, "id": catalog["by_norm"][_normalize_name(name)][0]}
                 for name in names
@@ -952,7 +980,7 @@ class XbgdStarCodePlugin(WatchMixin, Star):
                 continue
             shop_codes = entry.get("shop_codes") or []
             if shop_codes:
-                shown = shop_codes[:MAX_CODES_PER_ITEM]
+                shown = shop_codes[: self._integer("shop_limit", MAX_CODES_PER_ITEM)]
                 code_text = "、".join(code["code"] for code in shown)
                 suffix = (
                     f"，仅显示前 {len(shown)} 个"
@@ -973,12 +1001,24 @@ class XbgdStarCodePlugin(WatchMixin, Star):
 
                 def _format_consign(code: dict[str, Any]) -> str:
                     minutes = max(0, (now - int(code["timestamp"])) // 60)
-                    detail = [f"{minutes}分钟前上架" if minutes else "刚刚上架"]
+                    detail = (
+                        [f"{minutes}分钟前上架" if minutes else "刚刚上架"]
+                        if self._option("show_age", True)
+                        else []
+                    )
                     quantity = code.get("quantity")
-                    if isinstance(quantity, (int, float)) and quantity > 0:
+                    if (
+                        self._option("show_quantity", True)
+                        and isinstance(quantity, (int, float))
+                        and quantity > 0
+                    ):
                         detail.append(f"×{int(quantity)}")
                     price = code.get("price")
-                    if isinstance(price, (int, float)) and price > 0:
+                    if (
+                        self._option("show_price", True)
+                        and isinstance(price, (int, float))
+                        and price > 0
+                    ):
                         detail.append(f"{int(price)}碎钱")
                     text = str(code["code"])
                     return f"{text}（{'，'.join(detail)}）" if detail else text
@@ -1006,7 +1046,7 @@ class XbgdStarCodePlugin(WatchMixin, Star):
         if matched_names:
             lines.append("匹配到的物品名：" + "、".join(matched_names))
             lines.append(
-                f"可能是今天没有星球在格连商店出售，近{self.consign_hours:g}小时没有符合条件的寄售（已过滤售罄标记），"
+                f"可能是今天没有星球在格连商店出售，近{self.consign_hours:g}小时没有符合条件的寄售，"
                 "或该物品不在这些渠道出售。请确认完整物品名后再试。"
             )
         else:
@@ -1041,11 +1081,15 @@ class XbgdStarCodePlugin(WatchMixin, Star):
         crop = self._purple_crop(catalog, message_text)
         if crop:
             return "紫色" + crop, True
-        if "紫色" in normalized_message and not any(
-            k in message_text for k in (*STAR_CODE_KEYWORDS, "寄售", "格连商店")
+        if (
+            self.purple_grades
+            and "紫色" in normalized_message
+            and not any(
+                k in message_text for k in (*STAR_CODE_KEYWORDS, "寄售", "格连商店")
+            )
         ):
             return "", False
-        quality = next((w for w in QUALITY_WORDS if w in normalized_message), None)
+        quality = next((w for w in self.quality_words if w in normalized_message), None)
         if quality:
             # Never strip the requested quality and fall back to a generic crop.
             for term, title in catalog["match_terms"]:
@@ -1087,7 +1131,7 @@ class XbgdStarCodePlugin(WatchMixin, Star):
 
     @filter.regex(WATCH_PREFIX, priority=100)
     async def group_watch(self, event: AstrMessageEvent):
-        """在发起请求的 QQ 群内蹲守一小时。"""
+        """在发起请求的 QQ 群内限时蹲守。"""
         group, user = str(event.get_group_id()), str(event.get_sender_id())
         if (
             event.get_platform_name() != "aiocqhttp"
@@ -1133,35 +1177,40 @@ class XbgdStarCodePlugin(WatchMixin, Star):
         if (
             not message_text
             or re.match(WATCH_PREFIX, message_text)
-            or not _is_direct_query_message(message_text)
+            or message_text.startswith("/")
         ):
             return
 
+        direct = _is_direct_query_message(
+            message_text, self.quality_words, bool(self.purple_grades)
+        )
+        if not direct and not self._option("bare_item", False):
+            return
         item_name = ""
         try:
             async with aiohttp.ClientSession(
                 headers=self._headers, trust_env=True
             ) as session:
                 catalog, _meta = await self._get_catalog(session)
-                item_name, handled = self._find_direct_item(catalog, message_text)
+                if direct:
+                    item_name, handled = self._find_direct_item(catalog, message_text)
+                else:
+                    key = _normalize_name(message_text)
+                    ids = catalog["by_norm"].get(catalog["redirects"].get(key, key))
+                    if not ids or key in DIRECT_MATCH_DENYLIST:
+                        return
+                    item_name, handled = catalog["by_id"][ids[0]]["title"], True
                 if not handled:
                     return
-                logger.info(
-                    f"[{PLUGIN_NAME}] 直接处理星空码查询: message={message_text!r}, "
-                    f"item={item_name!r}"
-                )
                 if item_name:
                     reply = await self._search(session, item_name, for_tool=False)
                 else:
                     reply = "没有识别到完整品种名，请发「丰硕水稻」或「奇异蓝莓」这样的完整名称。"
         except TimeoutError:
-            logger.warning(f"[{PLUGIN_NAME}] 直接查询 {message_text!r} 超时")
+            logger.warning(f"[{PLUGIN_NAME}] 直接查询超时")
             reply = "查询失败：连接星布终端超时，请稍后再试。"
         except Exception as exc:
-            logger.error(
-                f"[{PLUGIN_NAME}] 直接查询 {message_text!r} 失败: {exc}",
-                exc_info=True,
-            )
+            logger.error(f"[{PLUGIN_NAME}] 直接查询失败: {type(exc).__name__}")
             reply = "查询失败：暂时无法访问星布终端，请稍后再试。"
 
         # 阻止 AstrBot 默认的 LLM 请求；这条消息只看当前文本，不读取群聊历史。
@@ -1180,8 +1229,8 @@ class XbgdStarCodePlugin(WatchMixin, Star):
         """查询星布谷地指定物品在格连商店和寄售中的星空码（星球码）。
 
         用户问到某物品、种子、家具或服饰的“星空码”“星球码”，或者问“格连商店哪里有卖
-        某物品”“哪里能买到某物品”“寄售哪里有某物品”时调用此工具。回复时不要附加网址或链接。工具会
-        紫色品质请传入“紫色土豆”这样的完整名称，自动同时查询丰硕和奇异。实时查询该物品今日格连商店在售和配置时间范围内寄售的星空码。
+        某物品”“哪里能买到某物品”“寄售哪里有某物品”时调用此工具。回复时不要附加网址或链接。
+        紫色品质请传入“紫色土豆”这样的完整名称，按插件设置联查各品质。实时查询该物品今日格连商店在售和配置时间范围内寄售的星空码。
 
         Args:
             item_name(string): 要查询的物品名称，例如“白色贝雷帽”“番茄种子”“香菇”。
@@ -1199,8 +1248,8 @@ class XbgdStarCodePlugin(WatchMixin, Star):
             ) as session:
                 return await self._search(session, cleaned)
         except TimeoutError:
-            logger.warning(f"[{PLUGIN_NAME}] 查询 {cleaned!r} 超时")
+            logger.warning(f"[{PLUGIN_NAME}] 查询超时")
             return "查询失败：连接星布终端超时，请稍后再试。"
         except Exception as exc:
-            logger.error(f"[{PLUGIN_NAME}] 查询 {cleaned!r} 失败: {exc}", exc_info=True)
+            logger.error(f"[{PLUGIN_NAME}] 查询失败: {type(exc).__name__}")
             return "查询失败：暂时无法访问星布终端，请稍后再试。"
