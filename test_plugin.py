@@ -247,6 +247,13 @@ class PluginTests(IsolatedAsyncioTestCase):
         codes = parse_extended_query("批量码 ABCD1234, EFGH5678")
         self.assertEqual(codes["mode"], "batch_codes")
 
+        # 裸标记必须独立成词，否则会误伤目录里以「系列」开头的物品名。
+        self.assertIsNone(parse_extended_query("系列任务预设"))
+        self.assertIsNone(parse_extended_query("颜色多彩的裙子"))
+        self.assertEqual(
+            parse_extended_query("查颜色白")["color"], "白"
+        )
+
     def test_catalog_facets(self):
         p = self.plugin
         catalog = p._watch_catalog()

@@ -31,13 +31,19 @@ BATCH_CODE_MARKERS = ("批量码", "批量星空码", "反查")
 
 COMMAND_NAMES = ("星码", "星空码")
 
+# 裸标记（颜色、系列、批量）后面必须跟分隔符或结束，避免把
+# 「系列任务预设」这类物品名当成系列条件；「查颜色」这类动词前缀不受限制。
 _MARKER_RE = re.compile(
-    r"(批量星空码|批量名称|批量查|批量码|反查|查颜色|查系列|颜色|系列|批量)"
+    r"(批量星空码|批量名称|批量查|批量码|反查|查颜色|查系列"
+    r"|颜色(?=[\s:：]|$)|系列(?=[\s:：]|$)|批量(?=[\s:：]|$))"
 )
 
+# 去掉开头的客套话和动词，但「查颜色」「查系列」这类动词前缀要保留，
+# 否则「查颜色白」会被削成「颜色白」，裸标记就再也匹配不上了。
 _LEAD_NOISE_RE = re.compile(
     r"^(?:请|麻烦|帮我|帮忙|给我|替我|我要|我想|想要|需要|能不能|可不可以)?\s*"
-    r"(?:查一下|查一查|查查|查找|查询|搜一下|搜索一下|搜索|找一下|找一找|找找|看看|查|找|搜)?\s*"
+    r"(?:查一下|查一查|查查|查找|查询|搜一下|搜索一下|搜索|找一下|找一找|找找|看看"
+    r"|查(?!颜色|系列)|找(?!系列)|搜(?!批量))?\s*"
 )
 
 _TRAIL_NOISE_RE = re.compile(
@@ -129,7 +135,7 @@ def strip_command_name(message: str) -> str:
     for name in COMMAND_NAMES:
         if text == name:
             return ""
-        if text.startswith(name + " "):
+        if text.startswith(name) and text[len(name) :][:1].isspace():
             return text[len(name) :].strip()
     return text
 
