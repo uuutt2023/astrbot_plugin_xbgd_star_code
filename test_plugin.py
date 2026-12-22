@@ -498,3 +498,70 @@ class PluginTests(IsolatedAsyncioTestCase):
         reply = [r async for r in p.direct_star_code_query(e)]
         self.assertEqual(len(reply), 1)
         self.assertIn("FFFFFF", reply[0])
+
+    # ------------------------------------------------------------------
+    # 两个新入口的行为
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _make_event(message: str):
+        """模拟 AstrBot 事件：message_str 已去掉唤醒前缀。"""
+        state = {"stopped": False}
+        event = SimpleNamespace(
+            is_at_or_wake_command=True,
+            message_str=message,
+            get_message_str=lambda: message,
+            get_messages=lambda: [],
+            should_call_llm=lambda flag: None,
+            plain_result=str,
+            stop_event=lambda: state.__setitem__("stopped", True),
+        )
+        return event, state
+
+    async def test_star_code_command(self):
+        p = self.plugin
+        catalog = p._watch_catalog()
+        p._get_catalog = AsyncMock(return_value=(catalog, {"api_base": ""}))
+        p._fetch_item_codes = AsyncMock(return_value=([{"code": "HHHHHH"}], []))
+
+        event, state = self._make_event("星码 颜色 白")
+        replies = [r async for r in p.star_code_command(event)]
+        self.assertEqual(len(replies), 1)
+        self.assertIn("HHHHHH", replies[0])
+        self.assertTrue(state["stopped"])
+
+    async def test_command_falls_back_to_name_query(self):
+        p = self.plugin
+        p._search = AsyncMock(return_value="紫色品质查询结果：")
+        event, state = self._make_event("星码 紫色土豆")
+        replies = [r async for r in p.star_code_command(event)]
+        self.assertEqual(replies, ["紫色品质查询结果："])
+        self.assertEqual(p._search.await_args.args[1], "紫色土豆")
+        self.assertTrue(state["stopped"])
+
+    async def test_no_double_reply(self):
+        p = self.plugin
+        catalog = p._watch_catalog()
+        p._get_catalog = AsyncMock(return_value=(catalog, {"api_base": ""}))
+        p._fetch_item_codes = AsyncMock(return_value=([{"code": "IIIIII"}], []))
+        p._search = AsyncMock(return_value="ok")
+
+        for message in ["星码 颜色 白", "星空码 颜色 白", "星码", "星码 批量查 土豆"]:
+            event, _ = self._make_event(message)
+            replies = []
+            replies.extend([r async for r in p.star_code_command(event)])
+            replies.extend([r async for r in p.direct_star_code_query(event)])
+            self.assertEqual(len(replies), 1, message)
+
+    async def test_extended_can_be_disabled(self):
+        p = self.plugin
+        p.config = {"extended_enabled": False}
+        p._fetch_item_codes = AsyncMock(return_value=([{"code": "JJJJJJ"}], []))
+        p._search = AsyncMock(return_value="ok")
+
+        event, _ = self._make_event("星码 颜色 白")
+        replies = [r async for r in p.star_code_command(event)]
+        self.assertIn("已停用", replies[0])
+
+        event, _ = self._make_event("查颜色 白")
+        replies = [r async for r in p.direct_star_code_query(event)]
+        self.assertNotIn("JJJJJJ", " ".join(replies))

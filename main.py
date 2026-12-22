@@ -1230,6 +1230,7 @@ class XbgdStarCodePlugin(WatchMixin, Star):
                 return f"没有找到同时符合{conditions}和名称「{name}」的物品。"
 
         limit = self._integer("filter_max_items", 5, 1)
+        matched_count = len(items)
         items = items[:limit]
         results = await self._fetch_items_parallel(session, api_base, items)
         found = [
@@ -1243,7 +1244,7 @@ class XbgdStarCodePlugin(WatchMixin, Star):
                 f"近{self.consign_hours:g}小时也没有寄售。"
             )
         header = self._format_filter_header(
-            color_value, series_resolved, name, len(items)
+            color_value, series_resolved, name, matched_count, len(items)
         )
         return self._format_found(
             {"found": True, "results": found}, for_tool=False, header=header
@@ -1259,7 +1260,12 @@ class XbgdStarCodePlugin(WatchMixin, Star):
         return "、".join(conditions) or "当前条件"
 
     def _format_filter_header(
-        self, color_value: str, series_value: str, name: str, count: int
+        self,
+        color_value: str,
+        series_value: str,
+        name: str,
+        matched: int,
+        shown: int,
     ) -> str:
         conditions = []
         if color_value:
@@ -1269,7 +1275,9 @@ class XbgdStarCodePlugin(WatchMixin, Star):
         if name:
             conditions.append(f"名称「{name}」")
         detail = "、".join(conditions) if conditions else "全部物品"
-        return f"按{detail}匹配到 {count} 个物品："
+        if matched > shown:
+            return f"按{detail}共匹配 {matched} 个物品，仅查询前 {shown} 个："
+        return f"按{detail}匹配到 {shown} 个物品："
 
     def _format_no_facet_match(
         self,
@@ -1328,10 +1336,14 @@ class XbgdStarCodePlugin(WatchMixin, Star):
                     )
                     return None
 
-        pairs = await asyncio.gather(*(fetch(item) for item in items))
+        pairs = await asyncio.gather(
+            *(fetch(item) for item in items), return_exceptions=True
+        )
         results: list[dict[str, Any]] = []
         for item, pair in zip(items, pairs):
-            if pair is None:
+            if isinstance(pair, _ApiBaseChanged):
+                raise pair
+            if isinstance(pair, Exception) or pair is None:
                 results.append({"item": item, "failed": True})
                 continue
             shop_codes, consign_codes = pair
@@ -1398,6 +1410,8 @@ class XbgdStarCodePlugin(WatchMixin, Star):
                     )
                 except asyncio.TimeoutError:
                     return {"name": name, "error": "查询超时"}
+                except _ApiBaseChanged:
+                    raise
                 except Exception as exc:
                     logger.warning(
                         f"[{PLUGIN_NAME}] 批量查询 {name} 失败: {type(exc).__name__}"
@@ -1661,6 +1675,13 @@ class XbgdStarCodePlugin(WatchMixin, Star):
     @filter.command("星码", alias={"星空码"})
     async def star_code_command(self, event: AstrMessageEvent):
         """按颜色、系列或批量方式查询星空码。"""
+        if not self._option("extended_enabled", True):
+            event.should_call_llm(True)
+            yield event.plain_result(
+                "「星码」指令已停用，请直接发送物品名查询星空码。"
+            )
+            event.stop_event()
+            return
         text = strip_command_name(event.get_message_str())
         reply: str | None = None
         if text:
