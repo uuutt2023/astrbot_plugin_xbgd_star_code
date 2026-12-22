@@ -32,6 +32,7 @@ from .extended import (
     parse_extended_query,
     refine_color_query,
     resolve_series_query,
+    series_prefix_candidates,
     split_batch_payload,
     split_values,
     strip_command_name,
@@ -1204,7 +1205,13 @@ class XbgdStarCodePlugin(WatchMixin, Star):
                 catalog, series_value, series_aliases
             )
             if not series_resolved:
-                return self._format_no_facet_match(catalog, query)
+                return self._format_no_facet_match(
+                    catalog,
+                    query,
+                    series_prefix_candidates(
+                        catalog, series_value, series_aliases
+                    ),
+                )
 
         items = filter_catalog(
             catalog, colors, series_resolved, color_aliases, series_aliases
@@ -1265,12 +1272,20 @@ class XbgdStarCodePlugin(WatchMixin, Star):
         return f"按{detail}匹配到 {count} 个物品："
 
     def _format_no_facet_match(
-        self, catalog: dict[str, Any], query: dict[str, Any]
+        self,
+        catalog: dict[str, Any],
+        query: dict[str, Any],
+        series_candidates: list[str] | None = None,
     ) -> str:
         conditions = self._format_conditions(
             query.get("color") or "", query.get("series") or ""
         )
         lines = [f"没有找到符合{conditions}的物品。"]
+        if series_candidates:
+            preview = "、".join(series_candidates[:8])
+            lines.append(
+                f"「{query.get('series')}」能对上多个系列：{preview}，请写完整系列名。"
+            )
         labels = sorted(catalog.get("color_labels") or ())
         if labels:
             preview = "、".join(labels[:16])

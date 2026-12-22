@@ -229,6 +229,9 @@ def refine_color_query(
     target = aliases.get(value, value)
     if normalize_color_token(target) in known:
         return target, ""
+    if any(sep in target for sep in "、,，/；;"):
+        # 多颜色写法不能拆出名称，整段都当作颜色条件。
+        return target, ""
     for size in range(len(target) - 1, 0, -1):
         head = target[:size]
         if normalize_color_token(head) in known:
@@ -258,6 +261,21 @@ def resolve_series_query(
     if len(matches) == 1:
         return matches[0]
     return None
+
+
+def series_prefix_candidates(
+    catalog: dict[str, Any], value: str, aliases: dict[str, str]
+) -> list[str]:
+    """列出与系列关键词前缀匹配的所有系列名。"""
+    target = aliases.get(value, value)
+    normalized = normalize_text(target)
+    if not normalized:
+        return []
+    return sorted(
+        token
+        for token in catalog.get("series_tokens") or ()
+        if normalize_text(token).startswith(normalized)
+    )
 
 
 def filter_catalog(

@@ -63,7 +63,9 @@ class WatchMixin:
         stamp = self.snapshot_path.stat().st_mtime
         if self._catalog is None or self._catalog_mtime != stamp:
             self._catalog = self._build_catalog(
-                json.loads(self.snapshot_path.read_text(encoding="utf-8"))
+                json.loads(self.snapshot_path.read_text(encoding="utf-8")),
+                self.color_field,
+                self.series_fields,
             )
             self._catalog_mtime = stamp
         return self._catalog

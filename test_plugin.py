@@ -40,6 +40,16 @@ class PluginTests(IsolatedAsyncioTestCase):
                             "t": "蓝色外套",
                             "w": "{{服饰\n|类别=上装\n|颜色=蓝色、白色\n|所属套组=星空街\n}}",
                         },
+                        {
+                            "id": 13,
+                            "t": "双色花束",
+                            "w": "{{家具\n|类别=装饰物\n|颜色=白色、蓝色\n|所属套组=星空街\n}}",
+                        },
+                        {
+                            "id": 14,
+                            "t": "摩卡甜点",
+                            "w": "{{食物\n|类别=甜点\n|颜色=棕色\n|所属套组=摩卡茶点\n}}",
+                        },
                     ]
                 }
             )
@@ -313,7 +323,7 @@ class PluginTests(IsolatedAsyncioTestCase):
             "",
             {
                 "color": "",
-                "series": "摩卡",
+                "series": "摩卡咖",
                 "name": "",
                 "mode": "filter",
                 "payload": "",
@@ -334,6 +344,57 @@ class PluginTests(IsolatedAsyncioTestCase):
             },
         )
         self.assertIn("没有找到符合", miss)
+
+    async def test_multi_color_and_ambiguous_series(self):
+        p = self.plugin
+        catalog = p._watch_catalog()
+        p._fetch_item_codes = AsyncMock(return_value=([{"code": "GGGGGG"}], []))
+
+        # 多个颜色取交集：双色花束同时有白色和蓝色，白色贝雷帽只有白色。
+        both = await p._filter_search(
+            None,
+            catalog,
+            "",
+            {
+                "color": "白、蓝",
+                "series": "",
+                "name": "",
+                "mode": "filter",
+                "payload": "",
+            },
+        )
+        self.assertIn("双色花束", both)
+        self.assertNotIn("白色贝雷帽", both)
+
+        # 前缀能对上多个系列时不乱猜。
+        ambiguous = await p._filter_search(
+            None,
+            catalog,
+            "",
+            {
+                "color": "",
+                "series": "摩卡",
+                "name": "",
+                "mode": "filter",
+                "payload": "",
+            },
+        )
+        self.assertIn("能对上多个系列", ambiguous)
+
+        # 唯一前缀仍然自动补全。
+        unique = await p._filter_search(
+            None,
+            catalog,
+            "",
+            {
+                "color": "",
+                "series": "摩卡茶",
+                "name": "",
+                "mode": "filter",
+                "payload": "",
+            },
+        )
+        self.assertIn("摩卡甜点", unique)
 
     async def test_batch_partial_failure(self):
         p = self.plugin
