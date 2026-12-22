@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
+from .extended import parse_extended_query
 from .main import XbgdStarCodePlugin
 
 
@@ -24,6 +25,21 @@ class PluginTests(IsolatedAsyncioTestCase):
                         {"id": 1, "t": "丰硕土豆"},
                         {"id": 2, "t": "奇异土豆"},
                         {"id": 3, "t": "土豆"},
+                        {
+                            "id": 10,
+                            "t": "白色贝雷帽",
+                            "w": "{{服饰\n|类别=饰品\n|颜色=白色\n|所属套组=摩卡咖啡\n}}",
+                        },
+                        {
+                            "id": 11,
+                            "t": "黑色贝雷帽",
+                            "w": "{{服饰\n|类别=饰品\n|颜色=黑色\n|所属套组=\n}}",
+                        },
+                        {
+                            "id": 12,
+                            "t": "蓝色外套",
+                            "w": "{{服饰\n|类别=上装\n|颜色=蓝色、白色\n|所属套组=星空街\n}}",
+                        },
                     ]
                 }
             )
@@ -190,3 +206,227 @@ class PluginTests(IsolatedAsyncioTestCase):
         self.assertEqual([r async for r in p.direct_star_code_query(e)], ["ok"])
         e.message_str = "今天吃了土豆"
         self.assertEqual([r async for r in p.direct_star_code_query(e)], [])
+
+    # ------------------------------------------------------------------
+    # 结构化扩展查询
+    # ------------------------------------------------------------------
+    def test_extended_query_parsing(self):
+        # 原有自然语言不能被当成结构化查询。
+        self.assertIsNone(parse_extended_query("白色贝雷帽的星空码"))
+        self.assertIsNone(parse_extended_query("紫色土豆"))
+        self.assertIsNone(parse_extended_query("帮我找一下丰硕水稻"))
+
+        color = parse_extended_query("查颜色 白")
+        self.assertEqual(color["mode"], "filter")
+        self.assertEqual(color["color"], "白")
+
+        colon = parse_extended_query("颜色:白 查星空码")
+        self.assertEqual(colon["color"], "白")
+
+        series = parse_extended_query("查系列 摩卡咖啡")
+        self.assertEqual(series["series"], "摩卡咖啡")
+
+        both = parse_extended_query("颜色 白 系列 摩卡咖啡")
+        self.assertEqual(both["color"], "白")
+        self.assertEqual(both["series"], "摩卡咖啡")
+
+        batch = parse_extended_query("批量查 土豆, 蓝莓, 水稻")
+        self.assertEqual(batch["mode"], "batch_names")
+        self.assertEqual(batch["payload"], "土豆, 蓝莓, 水稻")
+
+        codes = parse_extended_query("批量码 ABCD1234, EFGH5678")
+        self.assertEqual(codes["mode"], "batch_codes")
+
+    def test_catalog_facets(self):
+        p = self.plugin
+        catalog = p._watch_catalog()
+        self.assertIn("白", catalog["color_tokens"])
+        self.assertIn("摩卡咖啡", catalog["series_tokens"])
+        self.assertEqual(catalog["by_id"][12]["colors"], ["蓝色", "白色"])
+
+    async def test_color_filter_hit_and_miss(self):
+        p = self.plugin
+        catalog = p._watch_catalog()
+        p._fetch_item_codes = AsyncMock(
+            return_value=(
+                [{"code": "AAAAAA"}],
+                [{"code": "BBBBBB", "timestamp": 100000}],
+            )
+        )
+
+        hit = await p._filter_search(
+            None,
+            catalog,
+            "",
+            {
+                "color": "白",
+                "series": "",
+                "name": "",
+                "mode": "filter",
+                "payload": "",
+            },
+        )
+        self.assertIn("白色贝雷帽", hit)
+        self.assertIn("蓝色外套", hit)
+        self.assertNotIn("黑色贝雷帽", hit)
+        self.assertIn("AAAAAA", hit)
+
+        miss = await p._filter_search(
+            None,
+            catalog,
+            "",
+            {
+                "color": "紫",
+                "series": "",
+                "name": "",
+                "mode": "filter",
+                "payload": "",
+            },
+        )
+        self.assertIn("没有找到符合", miss)
+        self.assertNotIn("Traceback", miss)
+
+    async def test_series_filter(self):
+        p = self.plugin
+        catalog = p._watch_catalog()
+        p._fetch_item_codes = AsyncMock(return_value=([{"code": "CCCCCC"}], []))
+
+        hit = await p._filter_search(
+            None,
+            catalog,
+            "",
+            {
+                "color": "",
+                "series": "摩卡咖啡",
+                "name": "",
+                "mode": "filter",
+                "payload": "",
+            },
+        )
+        self.assertIn("白色贝雷帽", hit)
+        self.assertNotIn("黑色贝雷帽", hit)
+
+        # 只给唯一前缀时自动补全成完整系列名。
+        prefix = await p._filter_search(
+            None,
+            catalog,
+            "",
+            {
+                "color": "",
+                "series": "摩卡",
+                "name": "",
+                "mode": "filter",
+                "payload": "",
+            },
+        )
+        self.assertIn("白色贝雷帽", prefix)
+
+        miss = await p._filter_search(
+            None,
+            catalog,
+            "",
+            {
+                "color": "",
+                "series": "不存在的套组",
+                "name": "",
+                "mode": "filter",
+                "payload": "",
+            },
+        )
+        self.assertIn("没有找到符合", miss)
+
+    async def test_batch_partial_failure(self):
+        p = self.plugin
+        catalog = p._watch_catalog()
+
+        async def batch_one(session, catalog_arg, api_base, name):
+            if name == "蓝莓":
+                raise TimeoutError
+            return {
+                "name": name,
+                "item": {"id": 3, "title": "土豆"},
+                "shop_codes": [{"code": "DDDDDD"}],
+                "consign_codes": [],
+            }
+
+        p._batch_one = batch_one
+        reply = await p._batch_search(None, catalog, "", "土豆, 蓝莓, 水稻")
+        self.assertIn("DDDDDD", reply)
+        self.assertIn("土豆", reply)
+        self.assertIn("查询失败", reply)
+        self.assertIn("蓝莓", reply)
+
+    async def test_batch_limit(self):
+        p = self.plugin
+        catalog = p._watch_catalog()
+        p.config = {"batch_max": 2}
+        calls = []
+
+        async def batch_one(session, catalog_arg, api_base, name):
+            calls.append(name)
+            return {
+                "name": name,
+                "item": {"id": 3, "title": name},
+                "shop_codes": [{"code": "EEEEEE"}],
+                "consign_codes": [],
+            }
+
+        p._batch_one = batch_one
+        reply = await p._batch_search(None, catalog, "", "土豆, 蓝莓, 水稻")
+        self.assertEqual(calls, ["土豆", "蓝莓"])
+        self.assertIn("省略了 1 个", reply)
+
+    async def test_reverse_lookup_not_supported(self):
+        """两个数据源都没有「星空码 -> 物品」接口，只给出说明而不是假装能查。"""
+        p = self.plugin
+        catalog = p._watch_catalog()
+        reply = await p._dispatch_extended(
+            None,
+            catalog,
+            "",
+            {
+                "color": "",
+                "series": "",
+                "name": "",
+                "mode": "batch_codes",
+                "payload": "AAAAAA",
+            },
+        )
+        self.assertIn("暂时不支持按星空码反查", reply)
+        self.assertIn("批量查", reply)
+
+    async def test_direct_handler_keeps_natural_language(self):
+        p = self.plugin
+        catalog = p._watch_catalog()
+        p._get_catalog = AsyncMock(return_value=(catalog, {"api_base": ""}))
+        p._search = AsyncMock(return_value="ok")
+
+        e = SimpleNamespace(
+            is_at_or_wake_command=True,
+            get_messages=lambda: [],
+            message_str="白色贝雷帽的星空码",
+            should_call_llm=lambda flag: None,
+            plain_result=str,
+            stop_event=lambda: None,
+        )
+        self.assertEqual([r async for r in p.direct_star_code_query(e)], ["ok"])
+        p._search.assert_called_once()
+        self.assertEqual(p._search.await_args.args[1], "白色贝雷帽")
+
+    async def test_direct_handler_uses_structured_query(self):
+        p = self.plugin
+        catalog = p._watch_catalog()
+        p._get_catalog = AsyncMock(return_value=(catalog, {"api_base": ""}))
+        p._fetch_item_codes = AsyncMock(return_value=([{"code": "FFFFFF"}], []))
+
+        e = SimpleNamespace(
+            is_at_or_wake_command=True,
+            get_messages=lambda: [],
+            message_str="查颜色 白",
+            should_call_llm=lambda flag: None,
+            plain_result=str,
+            stop_event=lambda: None,
+        )
+        reply = [r async for r in p.direct_star_code_query(e)]
+        self.assertEqual(len(reply), 1)
+        self.assertIn("FFFFFF", reply[0])

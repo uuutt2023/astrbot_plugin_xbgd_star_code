@@ -21,6 +21,21 @@ from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, StarTools, register
 
+from .extended import (
+    COLOR_FIELD,
+    SERIES_FIELDS,
+    build_subset_catalog,
+    filter_catalog,
+    item_facets,
+    normalize_color_token,
+    parse_alias_map,
+    parse_extended_query,
+    refine_color_query,
+    resolve_series_query,
+    split_batch_payload,
+    split_values,
+    strip_command_name,
+)
 from .watch import WATCH_PREFIX, WatchMixin
 
 PLUGIN_NAME = "astrbot_plugin_xbgd_star_code"
@@ -153,8 +168,8 @@ def _is_direct_query_message(message: str, words=QUALITY_WORDS, purple=True) -> 
 @register(
     PLUGIN_NAME,
     "pop",
-    "双站查询格连商店和寄售星空码，去重、排序并过滤售罄。支持紫色品质联查和 QQ 群限时蹲守，新码在原群 @ 发起人。可配置数据源、显示、品质和提醒频率，快捷指令无需 AI。",
-    "1.4.2",
+    "双站查询格连商店和寄售星空码，去重、排序并过滤售罄。支持紫色品质联查、按颜色或系列筛选、批量查询星空码，以及 QQ 群限时蹲守，新码在原群 @ 发起人。可配置数据源、显示、品质和提醒频率，快捷指令无需 AI。",
+    "1.5.0",
 )
 class XbgdStarCodePlugin(WatchMixin, Star):
     """双站查询、寄售筛选和 QQ 群提醒。"""
@@ -202,9 +217,16 @@ class XbgdStarCodePlugin(WatchMixin, Star):
         os.replace(tmp_path, self.meta_path)
 
     @staticmethod
-    def _build_catalog(data: dict[str, Any]) -> dict[str, Any]:
+    def _build_catalog(
+        data: dict[str, Any],
+        color_field: str = COLOR_FIELD,
+        series_fields: tuple[str, ...] = SERIES_FIELDS,
+    ) -> dict[str, Any]:
         by_id: dict[int, dict[str, Any]] = {}
         by_norm: dict[str, list[int]] = {}
+        color_tokens: set[str] = set()
+        color_labels: set[str] = set()
+        series_tokens: set[str] = set()
         for page in data.get("pages") or []:
             if not isinstance(page, dict):
                 continue
@@ -215,12 +237,26 @@ class XbgdStarCodePlugin(WatchMixin, Star):
             title = title.strip()
             if not title:
                 continue
+            colors, series = item_facets(
+                page.get("w") or "", color_field, series_fields
+            )
             by_id[item_id] = {
                 "id": item_id,
                 "title": title,
                 "categories": page.get("c") if isinstance(page.get("c"), list) else [],
+                "colors": colors,
+                "series": series,
             }
             by_norm.setdefault(_normalize_name(title), []).append(item_id)
+            for token in colors:
+                normalized = normalize_color_token(token)
+                if normalized:
+                    color_tokens.add(normalized)
+                if token:
+                    color_labels.add(token)
+            for token in series:
+                if token:
+                    series_tokens.add(token)
 
         redirects: dict[str, str] = {}
         raw_redirects = data.get("redirects")
@@ -251,6 +287,9 @@ class XbgdStarCodePlugin(WatchMixin, Star):
             "by_norm": by_norm,
             "redirects": redirects,
             "match_terms": match_terms,
+            "color_tokens": color_tokens,
+            "color_labels": color_labels,
+            "series_tokens": series_tokens,
         }
 
     async def _discover_site(self, session: aiohttp.ClientSession) -> tuple[str, str]:
@@ -408,7 +447,9 @@ class XbgdStarCodePlugin(WatchMixin, Star):
             mtime = self.snapshot_path.stat().st_mtime
             if self._catalog is None or self._catalog_mtime != mtime:
                 snapshot = json.loads(self.snapshot_path.read_text(encoding="utf-8"))
-                self._catalog = self._build_catalog(snapshot)
+                self._catalog = self._build_catalog(
+                    snapshot, self.color_field, self.series_fields
+                )
                 self._catalog_mtime = mtime
             return self._catalog, meta
 
@@ -709,6 +750,24 @@ class XbgdStarCodePlugin(WatchMixin, Star):
         return self._words("quality_words", QUALITY_WORDS)
 
     @property
+    def color_field(self) -> str:
+        return (self._option("color_field", COLOR_FIELD) or COLOR_FIELD).strip()
+
+    @property
+    def series_fields(self) -> tuple[str, ...]:
+        raw = self._option("series_fields", "、".join(SERIES_FIELDS)) or ""
+        fields = [name.strip() for name in re.split(r"[、,，\s]+", raw) if name.strip()]
+        return tuple(fields) or SERIES_FIELDS
+
+    @property
+    def color_aliases(self) -> dict[str, str]:
+        return parse_alias_map(self._option("color_aliases", "") or "")
+
+    @property
+    def series_aliases(self) -> dict[str, str]:
+        return parse_alias_map(self._option("series_aliases", "") or "")
+
+    @property
     def consign_hours(self) -> float:
         try:
             hours = float((self.config or {}).get("consign_hours", 2))
@@ -964,78 +1023,90 @@ class XbgdStarCodePlugin(WatchMixin, Star):
 
         return self._format_not_found(result, item_name)
 
-    def _format_found(self, result: dict[str, Any], *, for_tool: bool = True) -> str:
+    def _format_found(
+        self,
+        result: dict[str, Any],
+        *,
+        for_tool: bool = True,
+        header: str = "",
+    ) -> str:
         if for_tool:
             lines = [
                 "查询结果（请按原顺序保留物品名、每个星空码及其上架时间，不要附加网址或链接）："
             ]
         else:
-            lines = ["紫色品质查询结果：" if result.get("purple") else "查到了："]
+            lines = [
+                header
+                or ("紫色品质查询结果：" if result.get("purple") else "查到了：")
+            ]
         for entry in result["results"]:
-            item = entry["item"]
-            lines.append(f"【{item['title']}】")
-
-            if entry.get("failed"):
-                lines.append("查询失败，请稍后再试。")
-                continue
-            shop_codes = entry.get("shop_codes") or []
-            if shop_codes:
-                shown = shop_codes[: self._integer("shop_limit", MAX_CODES_PER_ITEM)]
-                code_text = "、".join(code["code"] for code in shown)
-                suffix = (
-                    f"，仅显示前 {len(shown)} 个"
-                    if len(shop_codes) > len(shown)
-                    else ""
-                )
-                lines.append(
-                    f"- 格连商店今日在售（共 {len(shop_codes)} 个{suffix}）："
-                    f"{code_text}"
-                )
-            else:
-                lines.append("- 格连商店今日在售：暂无")
-
-            consign_codes = entry.get("consign_codes") or []
-            if consign_codes:
-                shown = consign_codes[: self.consign_limit]
-                now = int(time.time())
-
-                def _format_consign(code: dict[str, Any]) -> str:
-                    minutes = max(0, (now - int(code["timestamp"])) // 60)
-                    detail = (
-                        [f"{minutes}分钟前上架" if minutes else "刚刚上架"]
-                        if self._option("show_age", True)
-                        else []
-                    )
-                    quantity = code.get("quantity")
-                    if (
-                        self._option("show_quantity", True)
-                        and isinstance(quantity, (int, float))
-                        and quantity > 0
-                    ):
-                        detail.append(f"×{int(quantity)}")
-                    price = code.get("price")
-                    if (
-                        self._option("show_price", True)
-                        and isinstance(price, (int, float))
-                        and price > 0
-                    ):
-                        detail.append(f"{int(price)}碎钱")
-                    text = str(code["code"])
-                    return f"{text}（{'，'.join(detail)}）" if detail else text
-
-                code_text = "\n".join(_format_consign(code) for code in shown)
-                suffix = (
-                    f"，仅显示前 {len(shown)} 个"
-                    if len(consign_codes) > len(shown)
-                    else ""
-                )
-                lines.append(
-                    f"- 寄售（近{self.consign_hours:g}小时，共 {len(consign_codes)} 个{suffix}）：\n{code_text}"
-                )
-            else:
-                lines.append(f"- 寄售（近{self.consign_hours:g}小时）：暂无")
-
+            lines.extend(self._format_item_lines(entry))
         return "\n".join(lines)
+
+    def _format_consign_code(self, code: dict[str, Any], now: int) -> str:
+        """排版一条寄售记录。"""
+        minutes = max(0, (now - int(code["timestamp"])) // 60)
+        detail = (
+            [f"{minutes}分钟前上架" if minutes else "刚刚上架"]
+            if self._option("show_age", True)
+            else []
+        )
+        quantity = code.get("quantity")
+        if (
+            self._option("show_quantity", True)
+            and isinstance(quantity, (int, float))
+            and quantity > 0
+        ):
+            detail.append(f"×{int(quantity)}")
+        price = code.get("price")
+        if (
+            self._option("show_price", True)
+            and isinstance(price, (int, float))
+            and price > 0
+        ):
+            detail.append(f"{int(price)}碎钱")
+        text = str(code["code"])
+        return f"{text}（{'，'.join(detail)}）" if detail else text
+
+    def _format_item_lines(self, entry: dict[str, Any]) -> list[str]:
+        """排版单个物品的星空码。"""
+        item = entry["item"]
+        lines = [f"【{item['title']}】"]
+
+        if entry.get("failed"):
+            lines.append("查询失败，请稍后再试。")
+            return lines
+        shop_codes = entry.get("shop_codes") or []
+        if shop_codes:
+            shown = shop_codes[: self._integer("shop_limit", MAX_CODES_PER_ITEM)]
+            code_text = "、".join(code["code"] for code in shown)
+            suffix = (
+                f"，仅显示前 {len(shown)} 个" if len(shop_codes) > len(shown) else ""
+            )
+            lines.append(
+                f"- 格连商店今日在售（共 {len(shop_codes)} 个{suffix}）：{code_text}"
+            )
+        else:
+            lines.append("- 格连商店今日在售：暂无")
+
+        consign_codes = entry.get("consign_codes") or []
+        if consign_codes:
+            shown = consign_codes[: self.consign_limit]
+            now = int(time.time())
+            code_text = "\n".join(
+                self._format_consign_code(code, now) for code in shown
+            )
+            suffix = (
+                f"，仅显示前 {len(shown)} 个"
+                if len(consign_codes) > len(shown)
+                else ""
+            )
+            lines.append(
+                f"- 寄售（近{self.consign_hours:g}小时，共 {len(consign_codes)} 个{suffix}）：\n{code_text}"
+            )
+        else:
+            lines.append(f"- 寄售（近{self.consign_hours:g}小时）：暂无")
+        return lines
 
     def _format_not_found(self, result: dict[str, Any], original_name: str) -> str:
         name = result.get("cleaned") or original_name
@@ -1051,6 +1122,345 @@ class XbgdStarCodePlugin(WatchMixin, Star):
             )
         else:
             lines.append("星布终端物品名称库里没有找到匹配名称，请确认物品全名后再试。")
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------------
+    # Extended search: color, series and batch queries
+    # ------------------------------------------------------------------
+    async def _handle_extended_text(self, text: str) -> str | None:
+        """处理结构化扩展查询，返回 None 表示这段文本不是结构化查询。"""
+        if not self._option("extended_enabled", True):
+            return None
+        query = parse_extended_query(text)
+        if query is None:
+            return None
+        try:
+            async with aiohttp.ClientSession(
+                headers=self._headers, trust_env=True
+            ) as session:
+                catalog, meta = await self._get_catalog(session)
+                try:
+                    return await self._dispatch_extended(
+                        session, catalog, meta["api_base"], query
+                    )
+                except _ApiBaseChanged:
+                    catalog, meta = await self._get_catalog(
+                        session, force_discover=True
+                    )
+                    return await self._dispatch_extended(
+                        session, catalog, meta["api_base"], query
+                    )
+        except TimeoutError:
+            logger.warning(f"[{PLUGIN_NAME}] 扩展查询超时")
+            return "查询失败：连接星布终端超时，请稍后再试。"
+        except Exception as exc:
+            logger.error(f"[{PLUGIN_NAME}] 扩展查询失败: {type(exc).__name__}")
+            return "查询失败：暂时无法访问星布终端，请稍后再试。"
+
+    async def _dispatch_extended(
+        self,
+        session: aiohttp.ClientSession,
+        catalog: dict[str, Any],
+        api_base: str,
+        query: dict[str, Any],
+    ) -> str:
+        """按查询类型分发到颜色、系列或批量查询。"""
+        if query["mode"] == "batch_codes":
+            return (
+                "暂时不支持按星空码反查物品名：星布终端和星光小站都没有提供"
+                "「星空码 -> 物品」的接口，全站在售列表每次只返回随机抽样的少量码，"
+                "查不到不代表这个码无效。批量查询请用「批量查 土豆, 蓝莓」。"
+            )
+        if query["mode"] == "batch_names":
+            return await self._batch_search(
+                session, catalog, api_base, query["payload"]
+            )
+        return await self._filter_search(session, catalog, api_base, query)
+
+    async def _filter_search(
+        self,
+        session: aiohttp.ClientSession,
+        catalog: dict[str, Any],
+        api_base: str,
+        query: dict[str, Any],
+    ) -> str:
+        """按颜色和系列筛出候选物品，再查询这些物品的星空码。"""
+        color_aliases = self.color_aliases
+        series_aliases = self.series_aliases
+        color_value = query.get("color") or ""
+        series_value = query.get("series") or ""
+        name = query.get("name") or ""
+
+        if color_value:
+            color_value, extra = refine_color_query(
+                catalog, color_value, color_aliases
+            )
+            name = " ".join(part for part in (extra, name) if part).strip()
+        colors = split_values(color_value) if color_value else []
+
+        series_resolved = ""
+        if series_value:
+            series_resolved = resolve_series_query(
+                catalog, series_value, series_aliases
+            )
+            if not series_resolved:
+                return self._format_no_facet_match(catalog, query)
+
+        items = filter_catalog(
+            catalog, colors, series_resolved, color_aliases, series_aliases
+        )
+        if not items:
+            return self._format_no_facet_match(catalog, query)
+
+        if name:
+            subset = build_subset_catalog(catalog, items, _normalize_name)
+            candidates = self._resolve_candidates(subset, name)
+            items = candidates["exact"] or candidates["variants"]
+            if not items:
+                items = candidates["fuzzy"][:1]
+            if not items:
+                conditions = self._format_conditions(color_value, series_resolved)
+                return f"没有找到同时符合{conditions}和名称「{name}」的物品。"
+
+        limit = self._integer("filter_max_items", 5, 1)
+        items = items[:limit]
+        results = await self._fetch_items_parallel(session, api_base, items)
+        found = [
+            entry
+            for entry in results
+            if entry.get("shop_codes") or entry.get("consign_codes")
+        ]
+        if not found:
+            return (
+                "符合条件的物品今天没有在格连商店上架，"
+                f"近{self.consign_hours:g}小时也没有寄售。"
+            )
+        header = self._format_filter_header(
+            color_value, series_resolved, name, len(items)
+        )
+        return self._format_found(
+            {"found": True, "results": found}, for_tool=False, header=header
+        )
+
+    @staticmethod
+    def _format_conditions(color_value: str, series_value: str) -> str:
+        conditions = []
+        if color_value:
+            conditions.append(f"颜色「{color_value}」")
+        if series_value:
+            conditions.append(f"系列「{series_value}」")
+        return "、".join(conditions) or "当前条件"
+
+    def _format_filter_header(
+        self, color_value: str, series_value: str, name: str, count: int
+    ) -> str:
+        conditions = []
+        if color_value:
+            conditions.append(f"颜色「{color_value}」")
+        if series_value:
+            conditions.append(f"系列「{series_value}」")
+        if name:
+            conditions.append(f"名称「{name}」")
+        detail = "、".join(conditions) if conditions else "全部物品"
+        return f"按{detail}匹配到 {count} 个物品："
+
+    def _format_no_facet_match(
+        self, catalog: dict[str, Any], query: dict[str, Any]
+    ) -> str:
+        conditions = self._format_conditions(
+            query.get("color") or "", query.get("series") or ""
+        )
+        lines = [f"没有找到符合{conditions}的物品。"]
+        labels = sorted(catalog.get("color_labels") or ())
+        if labels:
+            preview = "、".join(labels[:16])
+            lines.append(
+                f"目录里可用的颜色（共 {len(labels)} 个）："
+                + preview
+                + ("…" if len(labels) > 16 else "")
+            )
+        tokens = sorted(catalog.get("series_tokens") or ())
+        if tokens:
+            preview = "、".join(tokens[:20])
+            lines.append(
+                f"目录里可用的系列（共 {len(tokens)} 个）："
+                + preview
+                + ("…" if len(tokens) > 20 else "")
+            )
+        lines.append("颜色与系列取自物品图鉴资料，部分物品没有填这两项。")
+        return "\n".join(lines)
+
+    async def _fetch_items_parallel(
+        self,
+        session: aiohttp.ClientSession,
+        api_base: str,
+        items: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """并行拉取多个物品的星空码，单个失败不影响其他物品。"""
+        semaphore = asyncio.Semaphore(self._integer("batch_concurrency", 3, 1))
+
+        async def fetch(item: dict[str, Any]):
+            async with semaphore:
+                try:
+                    return await self._fetch_item_codes(
+                        session, api_base, item["id"], item["title"]
+                    )
+                except _ApiBaseChanged:
+                    raise
+                except Exception as exc:
+                    logger.warning(
+                        f"[{PLUGIN_NAME}] 查询物品 {item['id']} 失败: {type(exc).__name__}"
+                    )
+                    return None
+
+        pairs = await asyncio.gather(*(fetch(item) for item in items))
+        results: list[dict[str, Any]] = []
+        for item, pair in zip(items, pairs):
+            if pair is None:
+                results.append({"item": item, "failed": True})
+                continue
+            shop_codes, consign_codes = pair
+            results.append(
+                {
+                    "item": item,
+                    "shop_codes": shop_codes,
+                    "consign_codes": consign_codes,
+                }
+            )
+        return results
+
+    def _split_batch_names(
+        self, catalog: dict[str, Any], payload: str
+    ) -> list[str]:
+        """拆分批量查询的物品名，并把含空格的目录名重新拼回去。"""
+        parts = split_batch_payload(payload)
+        if len(parts) < 2:
+            return parts
+        merged: list[str] = []
+        index = 0
+        while index < len(parts):
+            if index + 1 < len(parts):
+                joined = f"{parts[index]} {parts[index + 1]}"
+                if self._name_exists(catalog, joined) or self._name_exists(
+                    catalog, parts[index] + parts[index + 1]
+                ):
+                    merged.append(joined)
+                    index += 2
+                    continue
+            merged.append(parts[index])
+            index += 1
+        return merged
+
+    @staticmethod
+    def _name_exists(catalog: dict[str, Any], name: str) -> bool:
+        key = _normalize_name(name)
+        return bool(catalog["by_norm"].get(catalog["redirects"].get(key, key)))
+
+    async def _batch_search(
+        self,
+        session: aiohttp.ClientSession,
+        catalog: dict[str, Any],
+        api_base: str,
+        payload: str,
+    ) -> str:
+        """一次查询多个物品的星空码，单个失败不影响其他结果。"""
+        names = self._split_batch_names(catalog, payload)
+        if not names:
+            return "请提供要批量查询的物品名，例如「批量查 土豆, 蓝莓, 水稻」。"
+        limit = self._integer("batch_max", 8, 1)
+        dropped = len(names) - limit
+        names = names[:limit]
+
+        timeout = self._integer("batch_timeout", 30, 1)
+        semaphore = asyncio.Semaphore(self._integer("batch_concurrency", 3, 1))
+
+        async def run(name: str) -> dict[str, Any]:
+            async with semaphore:
+                try:
+                    return await asyncio.wait_for(
+                        self._batch_one(session, catalog, api_base, name),
+                        timeout=timeout,
+                    )
+                except asyncio.TimeoutError:
+                    return {"name": name, "error": "查询超时"}
+                except Exception as exc:
+                    logger.warning(
+                        f"[{PLUGIN_NAME}] 批量查询 {name} 失败: {type(exc).__name__}"
+                    )
+                    return {"name": name, "error": "查询失败"}
+
+        outcomes = await asyncio.gather(*(run(name) for name in names))
+        return self._format_batch(outcomes, limit, dropped)
+
+    async def _batch_one(
+        self,
+        session: aiohttp.ClientSession,
+        catalog: dict[str, Any],
+        api_base: str,
+        name: str,
+    ) -> dict[str, Any]:
+        """批量查询里的单个物品。"""
+        candidates = self._resolve_candidates(catalog, name)
+        picked = candidates["exact"] or candidates["variants"]
+        if not picked:
+            picked = candidates["fuzzy"][:1]
+        if not picked:
+            return {"name": name, "error": "没有找到匹配的物品名"}
+        item = picked[0]
+        shop_codes, consign_codes = await self._fetch_item_codes(
+            session, api_base, item["id"], item["title"]
+        )
+        return {
+            "name": candidates["cleaned"] or name,
+            "item": item,
+            "shop_codes": shop_codes,
+            "consign_codes": consign_codes,
+        }
+
+    def _format_batch(
+        self, outcomes: list[dict[str, Any]], limit: int, dropped: int
+    ) -> str:
+        """排版批量查询结果，成功与失败分开列出。"""
+        found = [
+            outcome
+            for outcome in outcomes
+            if outcome.get("shop_codes") or outcome.get("consign_codes")
+        ]
+        lines = [f"批量查询结果（{len(found)}/{len(outcomes)} 个物品查到星空码）："]
+        for outcome in found:
+            lines.append("")
+            lines.extend(
+                self._format_item_lines(
+                    {
+                        "item": outcome["item"],
+                        "shop_codes": outcome.get("shop_codes") or [],
+                        "consign_codes": outcome.get("consign_codes") or [],
+                    }
+                )
+            )
+        empty = [
+            f"- {outcome['name']}：今天没有在售或寄售的星空码"
+            for outcome in outcomes
+            if not outcome.get("error")
+            and not outcome.get("shop_codes")
+            and not outcome.get("consign_codes")
+        ]
+        failed = [
+            f"- {outcome['name']}：{outcome['error']}"
+            for outcome in outcomes
+            if outcome.get("error")
+        ]
+        if empty:
+            lines.append("")
+            lines.append("未查到结果：")
+            lines.extend(empty)
+        if failed:
+            lines.append("")
+            lines.append("查询失败：")
+            lines.extend(failed)
+        if dropped > 0:
+            lines.append("")
+            lines.append(f"单次最多查询 {limit} 个物品，本次省略了 {dropped} 个。")
         return "\n".join(lines)
 
     # ------------------------------------------------------------------
@@ -1181,6 +1591,18 @@ class XbgdStarCodePlugin(WatchMixin, Star):
         ):
             return
 
+        # 指令形式由星码指令处理器接管，这里不再重复回复。
+        if re.match(r"^(?:星码|星空码)(?:\s|$)", message_text):
+            return
+
+        # 结构化扩展查询优先于原有的自然语言匹配。
+        extended = await self._handle_extended_text(message_text)
+        if extended is not None:
+            event.should_call_llm(True)
+            yield event.plain_result(extended)
+            event.stop_event()
+            return
+
         direct = _is_direct_query_message(
             message_text, self.quality_words, bool(self.purple_grades)
         )
@@ -1217,6 +1639,39 @@ class XbgdStarCodePlugin(WatchMixin, Star):
         event.should_call_llm(True)
         yield event.plain_result(reply)
         event.stop_event()
+
+    # ------------------------------------------------------------------
+    # Structured command: /星码
+    # ------------------------------------------------------------------
+    @filter.command("星码", alias={"星空码"})
+    async def star_code_command(self, event: AstrMessageEvent):
+        """按颜色、系列或批量方式查询星空码。"""
+        text = strip_command_name(event.get_message_str())
+        reply: str | None = None
+        if text:
+            reply = await self._handle_extended_text(text)
+        if reply is None:
+            reply = await self._search_named(text)
+        event.should_call_llm(True)
+        yield event.plain_result(reply)
+        event.stop_event()
+
+    async def _search_named(self, text: str) -> str:
+        """指令没有结构化条件时，按普通物品名查询。"""
+        cleaned = _clean_item_query(text)
+        if not cleaned:
+            return "请提供要查询的物品名、颜色或系列，例如「星码 颜色 白」。"
+        try:
+            async with aiohttp.ClientSession(
+                headers=self._headers, trust_env=True
+            ) as session:
+                return await self._search(session, cleaned, for_tool=False)
+        except TimeoutError:
+            logger.warning(f"[{PLUGIN_NAME}] 指令查询超时")
+            return "查询失败：连接星布终端超时，请稍后再试。"
+        except Exception as exc:
+            logger.error(f"[{PLUGIN_NAME}] 指令查询失败: {type(exc).__name__}")
+            return "查询失败：暂时无法访问星布终端，请稍后再试。"
 
     # ------------------------------------------------------------------
     # LLM tool

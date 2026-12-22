@@ -93,5 +93,59 @@
     "type": "int",
     "default": 0,
     "hint": "填 0 跟随寄售显示条数；正整数独立设置。"
+  },
+  "extended_enabled": {
+    "description": "扩展 · 启用颜色系列与批量查询",
+    "type": "bool",
+    "default": true,
+    "hint": "关闭后停用「星码」指令和颜色、系列、批量查询。原有的自然语言查询不受影响。"
+  },
+  "filter_max_items": {
+    "description": "扩展 · 颜色系列查询物品数上限",
+    "type": "int",
+    "default": 5,
+    "hint": "按颜色或系列筛出候选物品后，最多查询多少个物品的星空码，避免一次请求过多。"
+  },
+  "batch_max": {
+    "description": "扩展 · 批量查询数量上限",
+    "type": "int",
+    "default": 8,
+    "hint": "单次批量查询或反查的物品、星空码数量上限，超出的部分会被省略。"
+  },
+  "batch_concurrency": {
+    "description": "扩展 · 批量查询并发数",
+    "type": "int",
+    "default": 3,
+    "hint": "批量查询时同时进行的请求数量，填大容易触发远端限流。"
+  },
+  "batch_timeout": {
+    "description": "扩展 · 批量查询单条超时（秒）",
+    "type": "int",
+    "default": 30,
+    "hint": "批量查询中每个物品的超时时间，超时记为该物品失败，不影响其他结果。"
+  },
+  "color_field": {
+    "description": "扩展 · 颜色字段名",
+    "type": "string",
+    "default": "颜色",
+    "hint": "物品图鉴资料里代表颜色的字段名，例如「颜色」。"
+  },
+  "series_fields": {
+    "description": "扩展 · 系列字段名",
+    "type": "string",
+    "default": "所属套组、分组",
+    "hint": "物品图鉴资料里代表系列的字段名，多个用顿号分隔，按填写顺序优先匹配。"
+  },
+  "color_aliases": {
+    "description": "扩展 · 颜色别名",
+    "type": "string",
+    "default": "",
+    "hint": "别名=正式颜色，多个用顿号分隔，例如「赤=红色」。"
+  },
+  "series_aliases": {
+    "description": "扩展 · 系列别名",
+    "type": "string",
+    "default": "",
+    "hint": "别名=正式系列，多个用顿号分隔，例如「摩卡=摩卡咖啡」。"
   }
 }
